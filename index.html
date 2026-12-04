@@ -74,8 +74,6 @@
   <nav>
     <button data-go="setup">เล่นใหม่</button>
     <button data-go="board">🏆 ตารางคะแนน</button>
-    <!-- ซ่อนปุ่มตั้งค่าฐานข้อมูลออกจากหน้าเว็บ -->
-    <button id="btnDb" hidden>⚙️ ฐานข้อมูล <span id="dbStatus" class="dot"></span></button>
   </nav>
 </header>
 
@@ -203,22 +201,6 @@
     </table>
   </section>
 </main>
-
-<!-- ========== กล่องตั้งค่า Turso (ซ่อนจากผู้ใช้ทั่วไป) ========== -->
-<dialog id="dlgDb">
-  <h2>⚙️ เชื่อมต่อฐานข้อมูล</h2>
-  <label class="t">Database URL</label>
-  <input id="dbUrl" type="password" placeholder="libsql://...">
-  <label class="t">Auth Token</label>
-  <input id="dbToken" type="password" placeholder="eyJhbGciOi...">
-  <p class="small">ถ้ายังไม่ได้ตั้งค่า เกมจะบันทึกผลไว้ในเบราว์เซอร์เครื่องนี้แทน</p>
-  <p class="msg" id="dbMsg"></p>
-  <div class="btns">
-    <button class="primary" id="btnDbSave">ทดสอบและบันทึก</button>
-    <button id="btnDbClear">ล้างการตั้งค่า</button>
-    <button id="btnDbClose">ปิด</button>
-  </div>
-</dialog>
 
 <!-- ========== กล่องยืนยันแบบกำหนดเอง (แทน confirm/alert) ========== -->
 <dialog id="dlgConfirm">
@@ -388,10 +370,6 @@ async function initTables(){
       host_time      INTEGER,
       guest_time     INTEGER,
       created_at     INTEGER NOT NULL)`);
-}
-
-function updateDbStatus(){
-  $('dbStatus').classList.toggle('on', DB.ready);
 }
 
 /* =====================================================================
@@ -862,41 +840,8 @@ document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
 });
 $('boardPieces').onchange = loadBoard;
 
-// ----- กล่องตั้งค่าฐานข้อมูล (เข้าถึงได้ผ่านคีย์ลัด Ctrl+Shift+D หรือ Console เท่านั้น) -----
-function openDbSettings(){
-  $('dbUrl').value = DB.url; $('dbToken').value = DB.token; $('dbMsg').textContent = '';
-  $('dlgDb').showModal();
-}
-$('btnDb').onclick = openDbSettings;
-document.addEventListener('keydown', e => {
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd'){
-    e.preventDefault();
-    openDbSettings();
-  }
-});
-
-$('btnDbClose').onclick = () => $('dlgDb').close();
-$('btnDbClear').onclick = () => {
-  DB.clear();
-  updateDbStatus(); refreshSetupForm(); $('dlgDb').close();
-};
-$('btnDbSave').onclick = async () => {
-  DB.url = $('dbUrl').value.trim(); DB.token = $('dbToken').value.trim();
-  $('dbMsg').style.color = 'var(--muted)'; $('dbMsg').textContent = 'กำลังทดสอบการเชื่อมต่อ...';
-  try {
-    await initTables();
-    DB.save();
-    $('dbMsg').style.color = 'var(--ok)'; $('dbMsg').textContent = '✅ เชื่อมต่อสำเร็จและสร้างตารางเรียบร้อย';
-  } catch (e){
-    DB.clear();
-    $('dbMsg').style.color = 'var(--bad)'; $('dbMsg').textContent = '❌ เชื่อมต่อไม่ได้: ' + e.message;
-  }
-  updateDbStatus(); refreshSetupForm();
-};
-
 // ----- เริ่มต้นโปรแกรม -----
 $('preview').src = defaultImage();
-updateDbStatus();
 refreshSetupForm();
 if (DB.ready) initTables().catch(e => console.warn('เชื่อมต่อฐานข้อมูลไม่ได้:', e.message));
 </script>
