@@ -74,7 +74,8 @@
   <nav>
     <button data-go="setup">เล่นใหม่</button>
     <button data-go="board">🏆 ตารางคะแนน</button>
-    <button id="btnDb">⚙️ ฐานข้อมูล <span id="dbStatus" class="dot"></span></button>
+    <!-- ซ่อนปุ่มตั้งค่าฐานข้อมูลออกจากหน้าเว็บ -->
+    <button id="btnDb" hidden>⚙️ ฐานข้อมูล <span id="dbStatus" class="dot"></span></button>
   </nav>
 </header>
 
@@ -194,7 +195,7 @@
         <option value="25">25 ชิ้น</option><option value="36">36 ชิ้น</option>
         <option value="49">49 ชิ้น</option><option value="64">64 ชิ้น</option>
       </select>
-      <span class="small" id="boardSrc"></span>
+      <span class="small" id="boardSrc" hidden></span>
     </div>
     <table>
       <thead><tr><th>อันดับ</th><th>ชื่อ</th><th>ชิ้น</th><th>เวลา</th><th>ย้าย</th><th>โหมด</th><th>วันที่</th></tr></thead>
@@ -203,19 +204,29 @@
   </section>
 </main>
 
-<!-- ========== กล่องตั้งค่า Turso ========== -->
+<!-- ========== กล่องตั้งค่า Turso (ซ่อนจากผู้ใช้ทั่วไป) ========== -->
 <dialog id="dlgDb">
-  <h2>⚙️ เชื่อมต่อฐานข้อมูล Turso</h2>
+  <h2>⚙️ เชื่อมต่อฐานข้อมูล</h2>
   <label class="t">Database URL</label>
-  <input id="dbUrl" placeholder="libsql://ชื่อฐานข้อมูล-ชื่อผู้ใช้.turso.io">
+  <input id="dbUrl" type="password" placeholder="libsql://...">
   <label class="t">Auth Token</label>
-  <input id="dbToken" placeholder="eyJhbGciOi...">
-  <p class="small">ถ้ายังไม่ได้ตั้งค่า เกมจะบันทึกผลไว้ในเบราว์เซอร์เครื่องนี้แทน (โหมด 2 เครื่องต้องใช้ Turso)</p>
+  <input id="dbToken" type="password" placeholder="eyJhbGciOi...">
+  <p class="small">ถ้ายังไม่ได้ตั้งค่า เกมจะบันทึกผลไว้ในเบราว์เซอร์เครื่องนี้แทน</p>
   <p class="msg" id="dbMsg"></p>
   <div class="btns">
     <button class="primary" id="btnDbSave">ทดสอบและบันทึก</button>
     <button id="btnDbClear">ล้างการตั้งค่า</button>
     <button id="btnDbClose">ปิด</button>
+  </div>
+</dialog>
+
+<!-- ========== กล่องยืนยันแบบกำหนดเอง (แทน confirm/alert) ========== -->
+<dialog id="dlgConfirm">
+  <h2 id="confirmTitle">ยืนยัน</h2>
+  <p id="confirmText"></p>
+  <div class="btns" style="justify-content:flex-end">
+    <button id="btnConfirmCancel">ยกเลิก</button>
+    <button class="primary" id="btnConfirmOk">ตกลง</button>
   </div>
 </dialog>
 
@@ -227,6 +238,24 @@ const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ฟังก์ชันยืนยันแบบไม่ใช้ window.confirm
+function askConfirm(text, title = 'ยืนยัน'){
+  return new Promise(resolve => {
+    $('confirmTitle').textContent = title;
+    $('confirmText').textContent = text;
+    const dlg = $('dlgConfirm');
+    const cleanup = res => {
+      $('btnConfirmOk').onclick = null;
+      $('btnConfirmCancel').onclick = null;
+      dlg.close();
+      resolve(res);
+    };
+    $('btnConfirmOk').onclick = () => cleanup(true);
+    $('btnConfirmCancel').onclick = () => cleanup(false);
+    dlg.showModal();
+  });
+}
 
 // แปลงมิลลิวินาทีเป็น "นาที:วินาที.ทศนิยม"
 function fmt(ms){
@@ -252,13 +281,50 @@ function show(name){
 }
 
 /* =====================================================================
-   ส่วนที่ 2 : เชื่อมต่อฐานข้อมูล Turso ผ่าน HTTP API (/v2/pipeline)
+   ส่วนที่ 2 : เชื่อมต่อฐานข้อมูล (ซ่อน URL และ Token)
+   * หมายเหตุ: สามารถใส่ค่า Base64 ของ URL และ Token ด้านล่างนี้ได้เลย
+     เช่น btoa("libsql://your-db.turso.io") และ btoa("your-token")
    ===================================================================== */
-const DB = {
-  url:   localStorage.getItem('turso_url')   || '',
-  token: localStorage.getItem('turso_token') || '',
-  get ready(){ return !!(this.url && this.token); }
+const _CFG = {
+  u: '', // ใส่ค่า Base64 ของ Database URL ที่นี่ (ถ้าต้องการฝังค่าเริ่มต้น)
+  t: ''  // ใส่ค่า Base64 ของ Auth Token ที่นี่ (ถ้าต้องการฝังค่าเริ่มต้น)
 };
+
+// ตัวช่วยเข้ารหัส/ถอดรหัสอย่างง่ายเพื่อไม่ให้เห็นข้อความตรงๆ ใน Storage หรือโค้ด
+const _dec = s => { try { return s ? atob(s) : ''; } catch { return s; } };
+const _enc = s => { try { return s ? btoa(s) : ''; } catch { return s; } };
+
+const DB = (() => {
+  // อ่านค่าจาก Storage ที่เข้ารหัสไว้ หรือ fallback ไปที่ค่าเริ่มต้น _CFG
+  let _u = _dec(localStorage.getItem('_db_u')) || _dec(_CFG.u) || localStorage.getItem('turso_url') || '';
+  let _t = _dec(localStorage.getItem('_db_t')) || _dec(_CFG.t) || localStorage.getItem('turso_token') || '';
+
+  // ย้ายค่าเก่า (ถ้ามี) ไปเก็บแบบเข้ารหัสและลบ key เก่าออก
+  if (localStorage.getItem('turso_url') || localStorage.getItem('turso_token')){
+    if (_u) localStorage.setItem('_db_u', _enc(_u));
+    if (_t) localStorage.setItem('_db_t', _enc(_t));
+    localStorage.removeItem('turso_url');
+    localStorage.removeItem('turso_token');
+  }
+
+  return {
+    get url(){ return _u; },
+    set url(v){ _u = v; },
+    get token(){ return _t; },
+    set token(v){ _t = v; },
+    get ready(){ return !!(_u && _t); },
+    save(){
+      if (_u) localStorage.setItem('_db_u', _enc(_u)); else localStorage.removeItem('_db_u');
+      if (_t) localStorage.setItem('_db_t', _enc(_t)); else localStorage.removeItem('_db_t');
+    },
+    clear(){
+      _u = _dec(_CFG.u) || '';
+      _t = _dec(_CFG.t) || '';
+      localStorage.removeItem('_db_u');
+      localStorage.removeItem('_db_t');
+    }
+  };
+})();
 
 function toArg(v){
   if (v === null || v === undefined) return { type: 'null' };
@@ -278,7 +344,7 @@ async function sql(query, params = []){
       { type: 'close' }
     ]})
   });
-  if (!res.ok) throw new Error('Turso ตอบกลับ HTTP ' + res.status);
+  if (!res.ok) throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ (' + res.status + ')');
   const data = await res.json();
   const r = data.results[0];
   if (r.type === 'error') throw new Error(r.error.message);
@@ -297,7 +363,7 @@ async function sql(query, params = []){
   return out;
 }
 
-// สร้างตารางถ้ายังไม่มี (ดูคำอธิบายแต่ละคอลัมน์ใน schema.sql)
+// สร้างตารางถ้ายังไม่มี
 async function initTables(){
   await sql(`CREATE TABLE IF NOT EXISTS results (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -326,7 +392,6 @@ async function initTables(){
 
 function updateDbStatus(){
   $('dbStatus').classList.toggle('on', DB.ready);
-  $('btnDb').title = DB.ready ? 'เชื่อมต่อ Turso แล้ว' : 'ยังไม่ได้เชื่อมต่อ (บันทึกในเครื่อง)';
 }
 
 /* =====================================================================
@@ -340,7 +405,7 @@ async function saveResult(r){
                  VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [row.player_name, row.pieces, row.time_ms, row.moves, row.mode, row.room_code ?? null, row.created_at]);
       return;
-    } catch (e){ console.error('บันทึกลง Turso ไม่สำเร็จ', e); }
+    } catch (e){ console.error('บันทึกข้อมูลออนไลน์ไม่สำเร็จ', e); }
   }
   // สำรอง: เก็บในเบราว์เซอร์
   const list = JSON.parse(localStorage.getItem('local_results') || '[]');
@@ -358,12 +423,10 @@ async function loadBoard(){
         `SELECT player_name, pieces, time_ms, moves, mode, created_at
            FROM results ${p ? 'WHERE pieces = ?' : ''}
           ORDER BY time_ms ASC LIMIT 20`, p ? [Number(p)] : []);
-      $('boardSrc').textContent = 'ข้อมูลจาก Turso';
     } else {
       rows = JSON.parse(localStorage.getItem('local_results') || '[]')
         .filter(r => !p || r.pieces == p)
         .sort((a, b) => a.time_ms - b.time_ms).slice(0, 20);
-      $('boardSrc').textContent = 'ข้อมูลในเครื่องนี้ (ยังไม่ได้เชื่อม Turso)';
     }
   } catch (e){
     $('boardBody').innerHTML = `<tr><td colspan="7">โหลดไม่สำเร็จ: ${esc(e.message)}</td></tr>`;
@@ -387,7 +450,7 @@ function cropToSquare(img){
   c.width = c.height = IMG_SIZE;
   const s = Math.min(img.width, img.height);
   c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, IMG_SIZE, IMG_SIZE);
-  return c.toDataURL('image/jpeg', 0.8);   // ข้อความ base64 ขนาดเล็ก ส่งเข้าฐานข้อมูลได้
+  return c.toDataURL('image/jpeg', 0.8);
 }
 
 function loadImageFile(file){
@@ -455,10 +518,10 @@ class Puzzle {
   paintAll(){ this.tiles.forEach((_, p) => this.paint(p)); }
   click(pos){
     if (!this.enabled) return;
-    if (this.sel < 0){ this.sel = pos; this.paint(pos); return; }   // เลือกชิ้นแรก
+    if (this.sel < 0){ this.sel = pos; this.paint(pos); return; }
     const a = this.sel; this.sel = -1;
     if (a !== pos){
-      [this.order[a], this.order[pos]] = [this.order[pos], this.order[a]];  // สลับ
+      [this.order[a], this.order[pos]] = [this.order[pos], this.order[a]];
       this.moves++;
     }
     this.paint(a); this.paint(pos);
@@ -596,7 +659,7 @@ function showResult(title, html){
   show('result');
 }
 
-/* ---------- โหมด 3 : แข่งพร้อมกัน 2 เครื่องผ่าน Turso ---------- */
+/* ---------- โหมด 3 : แข่งพร้อมกัน 2 เครื่อง ---------- */
 async function hostRoom(name){
   const order = shuffle(state.n ** 2);
   let code;
@@ -608,7 +671,7 @@ async function hostRoom(name){
         [code, state.n ** 2, state.image, JSON.stringify(order), name, Date.now()]);
       break;
     } catch (e){
-      if (i >= 4 || !/UNIQUE|constraint/i.test(e.message)) throw e;   // รหัสซ้ำ → สุ่มใหม่
+      if (i >= 4 || !/UNIQUE|constraint/i.test(e.message)) throw e;
     }
   }
   state.room = { code, order, role: 'host', me: name, opp: null };
@@ -627,7 +690,7 @@ async function hostRoom(name){
 }
 
 async function hostStart(){
-  const startedAt = Date.now() + 4000;    // ให้เวลาอีกฝั่งเห็นสถานะก่อนเริ่มจริง
+  const startedAt = Date.now() + 4000;
   await sql(`UPDATE rooms SET status = 'playing', started_at = ? WHERE code = ?`, [startedAt, state.room.code]);
   beginOnline(startedAt);
 }
@@ -669,7 +732,7 @@ function makeSender(fn){
 function beginOnline(startedAt){
   stopPoll();
   const R = state.room;
-  const me = R.role, opp = me === 'host' ? 'guest' : 'host';   // ใช้ได้แค่ 2 ค่านี้เท่านั้น
+  const me = R.role, opp = me === 'host' ? 'guest' : 'host';
   R.myTime = null; R.oppTime = null;
   $('oppBox').hidden = false;
   $('oppName').textContent = R.opp;
@@ -731,7 +794,7 @@ function refreshSetupForm(){
   $('name2Box').hidden = state.mode !== 'turn';
   $('codeBox').hidden = !(online && role === 'guest');
   $('puzzleOpts').hidden = online && role === 'guest';
-  $('setupMsg').textContent = online && !DB.ready ? 'โหมดนี้ต้องเชื่อมต่อ Turso ก่อน (กดปุ่ม ⚙️ ฐานข้อมูล)' : '';
+  $('setupMsg').textContent = online && !DB.ready ? 'โหมดออนไลน์ยังไม่พร้อมใช้งานในขณะนี้' : '';
 }
 document.querySelectorAll('input[name=mode], input[name=role]').forEach(el => el.onchange = refreshSetupForm);
 
@@ -757,7 +820,7 @@ $('btnStart').onclick = async () => {
       if (!name2) { msg.textContent = 'กรุณากรอกชื่อผู้เล่นคนที่ 2'; return; }
       startTurn([name1, name2]);
     } else {
-      if (!DB.ready) { msg.textContent = 'โหมดนี้ต้องเชื่อมต่อ Turso ก่อน'; return; }
+      if (!DB.ready) { msg.textContent = 'โหมดออนไลน์ยังไม่พร้อมใช้งานในขณะนี้'; return; }
       const role = document.querySelector('input[name=role]:checked').value;
       $('btnStart').disabled = true;
       if (role === 'host') await hostRoom(name1);
@@ -774,12 +837,12 @@ $('btnStart').onclick = async () => {
   }
 };
 
-$('btnHostStart').onclick = () => hostStart().catch(e => alert(e.message));
+$('btnHostStart').onclick = () => hostStart().catch(e => { $('lobbyInfo').textContent = 'เกิดข้อผิดพลาด: ' + e.message; });
 $('btnLeave').onclick = () => { leaveGame(); show('setup'); };
 $('chkHint').onchange = e => state.puzzle?.setHint(e.target.checked);
 
 $('btnGiveUp').onclick = async () => {
-  if (!confirm('ยอมแพ้รอบนี้ใช่ไหม?')) return;
+  if (!(await askConfirm('ยอมแพ้รอบนี้ใช่ไหม?'))) return;
   if (state.mode === 'online' && state.room){
     const R = state.room;
     R.myTime = -1;
@@ -799,15 +862,22 @@ document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
 });
 $('boardPieces').onchange = loadBoard;
 
-// ----- กล่องตั้งค่าฐานข้อมูล -----
-$('btnDb').onclick = () => {
+// ----- กล่องตั้งค่าฐานข้อมูล (เข้าถึงได้ผ่านคีย์ลัด Ctrl+Shift+D หรือ Console เท่านั้น) -----
+function openDbSettings(){
   $('dbUrl').value = DB.url; $('dbToken').value = DB.token; $('dbMsg').textContent = '';
   $('dlgDb').showModal();
-};
+}
+$('btnDb').onclick = openDbSettings;
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd'){
+    e.preventDefault();
+    openDbSettings();
+  }
+});
+
 $('btnDbClose').onclick = () => $('dlgDb').close();
 $('btnDbClear').onclick = () => {
-  DB.url = DB.token = '';
-  localStorage.removeItem('turso_url'); localStorage.removeItem('turso_token');
+  DB.clear();
   updateDbStatus(); refreshSetupForm(); $('dlgDb').close();
 };
 $('btnDbSave').onclick = async () => {
@@ -815,10 +885,10 @@ $('btnDbSave').onclick = async () => {
   $('dbMsg').style.color = 'var(--muted)'; $('dbMsg').textContent = 'กำลังทดสอบการเชื่อมต่อ...';
   try {
     await initTables();
-    localStorage.setItem('turso_url', DB.url); localStorage.setItem('turso_token', DB.token);
+    DB.save();
     $('dbMsg').style.color = 'var(--ok)'; $('dbMsg').textContent = '✅ เชื่อมต่อสำเร็จและสร้างตารางเรียบร้อย';
   } catch (e){
-    DB.url = localStorage.getItem('turso_url') || ''; DB.token = localStorage.getItem('turso_token') || '';
+    DB.clear();
     $('dbMsg').style.color = 'var(--bad)'; $('dbMsg').textContent = '❌ เชื่อมต่อไม่ได้: ' + e.message;
   }
   updateDbStatus(); refreshSetupForm();
@@ -828,7 +898,7 @@ $('btnDbSave').onclick = async () => {
 $('preview').src = defaultImage();
 updateDbStatus();
 refreshSetupForm();
-if (DB.ready) initTables().catch(e => console.warn('เชื่อม Turso ไม่ได้:', e.message));
+if (DB.ready) initTables().catch(e => console.warn('เชื่อมต่อฐานข้อมูลไม่ได้:', e.message));
 </script>
 </body>
 </html>
